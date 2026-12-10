@@ -204,8 +204,10 @@ table.rec td.n{text-align:right;font-family:'Fredoka',sans-serif}
 <section class="panel" id="tab-history"><div class="paper">
 <h2>학습 기록</h2><p id="scope"></p><div class="row"><button class="btn" id="refresh">새로고침</button><button class="btn hidden" id="dlExcel">결과 엑셀 내려받기</button></div>
 <p id="stats" role="status"></p><div id="records"></div></div></section></div>
-<script src="config.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>window.schoolConfig = {apiKey:"AIzaSyC3XB6jMaBkfiwJsHSRH2vRC3t099hE1ds",authDomain:"word-playground-e8efa.firebaseapp.com",projectId:"word-playground-e8efa",appId:"1:11155254826:web:76c14dcce13f9f65481d53"};</script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <!-- 엑셀(xlsx) 만들기: 외부 프로그램 없이 브라우저에서 직접 만듭니다 -->
 <script id="xlsx-lib">
 var XLSXLite = (function () {
@@ -626,7 +628,7 @@ var XLSXLite = (function () {
   }
   function startQuiz(student) {
     Q = {
-      student: student, id: crypto.randomUUID(), owner: user.id,
+      student: student, id: crypto.randomUUID(), owner: user.uid,
       idx: 0,
       correct: 0,
       wrong: 0,
@@ -754,15 +756,12 @@ var XLSXLite = (function () {
   const status = message => { $('#accountStatus').textContent = message; };
   function initializeAccount() {
     const config = window.schoolConfig;
-    if (!config?.url || !config.publishableKey || !window.supabase) {
-      status('계정 서비스 연결을 준비 중이에요. 단어 카드는 지금 이용할 수 있어요.');
-      $('#auth').querySelectorAll('input,button').forEach(el => el.disabled = true);
-      return;
-    }
-    db = supabase.createClient(config.url, config.publishableKey, {auth: {storage: sessionStorage}});
-    db.auth.onAuthStateChange((event, session) => {
-      const next = session?.user || null;
-      if (user?.id !== next?.id || event === 'INITIAL_SESSION') {
+    if (!config?.apiKey || !window.firebase) { status('계정 서비스에 연결할 수 없어요. 새로고침해 주세요.'); return; }
+    firebase.initializeApp(config);
+    db = firebase.firestore();
+    firebase.auth().onAuthStateChanged(account => {
+      const next = account?.emailVerified ? account : null;
+      if (user?.uid !== next?.uid || !next) {
         generation++; rows = []; Q = null; stopAll(); showScreen('s-start');
         $('#s-result').replaceChildren(); $('#qbox').replaceChildren();
         $('#startForm').reset(); $('#records').replaceChildren(); $('#stats').textContent = '';
@@ -783,25 +782,33 @@ var XLSXLite = (function () {
     const buttons = [...$('#auth').querySelectorAll('button')];
     buttons.forEach(b => b.disabled = true);
     try {
-      const result = signup ? await db.auth.signUp({...credentials, options: {emailRedirectTo: location.origin + location.pathname}})
-                            : await db.auth.signInWithPassword(credentials);
-      if (result.error) throw result.error;
+      const auth = firebase.auth();
+      await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+      const result = signup ? await auth.createUserWithEmailAndPassword(credentials.email, credentials.password)
+                            : await auth.signInWithEmailAndPassword(credentials.email, credentials.password);
       $('#password').value = '';
-      if (signup && !result.data.session) status('가입 확인 메일을 확인한 뒤 로그인해 주세요.');
+      if (!result.user.emailVerified) {
+        try {await result.user.sendEmailVerification();}
+        finally {await auth.signOut();}
+        status('가입 이메일로 보낸 확인 링크를 누른 뒤 다시 로그인해 주세요.');
+      }
     } catch {status(signup ? '가입 요청을 처리하지 못했어요. 이메일과 비밀번호를 확인해 주세요.' : '로그인에 실패했어요. 이메일 인증과 입력 내용을 확인해 주세요.');}
     finally {buttons.forEach(b => b.disabled = false);}
   };
   $('#logout').onclick = async () => {
-    const {error} = await db.auth.signOut({scope:'local'});
-    if (error) status('로그아웃하지 못했어요. 다시 시도해 주세요.');
+    try { await firebase.auth().signOut(); } catch {status('로그아웃하지 못했어요. 다시 시도해 주세요.');}
   };
   async function submitQuiz(quiz) {
-    if (!quiz || quiz.owner !== user?.id) return;
+    if (!quiz || quiz.owner !== user?.uid) return;
     $('#retry').disabled = true;
     try {
-      const {error} = await db.rpc('save_word_quiz', {attempt_id: quiz.id, student_name: quiz.student.name,
-        class_label: quiz.student.cls, student_number: quiz.student.num, picks: quiz.answers.map(a => a.pick)});
-      if (error) throw error;
+      const ref = db.collection('students').doc(quiz.owner).collection('wordAttempts').doc(quiz.id);
+      await db.runTransaction(async tx => {
+        if ((await tx.get(ref)).exists) return;
+        tx.set(ref, {owner_id:quiz.owner, class_label:quiz.student.cls, student_name:quiz.student.name,
+          student_number:quiz.student.num, created_at:firebase.firestore.FieldValue.serverTimestamp(),
+          picks:quiz.answers.map(a=>a.pick), quiz_version:'original-v1'});
+      });
       if (Q !== quiz) return;
       $('#sync').textContent = '학습 기록에 저장했어요.';
       $('#retry').classList.add('hidden'); $('#again').disabled = false;
@@ -817,17 +824,17 @@ var XLSXLite = (function () {
     rows = []; $('#records').replaceChildren(); $('#dlExcel').classList.add('hidden');
     $('#scope').textContent = '';
     if (!user) {$('#stats').textContent = '로그인하면 내 시험 기록을 확인할 수 있어요.'; return;}
-    const teacher = user.app_metadata?.word_quiz_teacher === true;
-    $('#scope').textContent = teacher ? '교사용 · 이 프로젝트 학생들의 전체 응시 기록' : '내가 완료한 시험과 오답';
     $('#stats').textContent = '기록을 불러오는 중…';
-    const records = [];
     try {
-      for (let offset = 0; ; offset += 200) {
-        const {data,error} = await db.from('word_attempts').select('*').order('created_at').order('id').range(offset,offset+199);
-        if (version !== generation) return;
-        if (error) throw error;
-        records.push(...data); if (data.length < 200) break;
-      }
+      const owner = user.uid;
+      const teacher = (await db.collection('teachers').doc(owner).get({source:'server'})).exists;
+      if (version !== generation) return;
+      $('#scope').textContent = teacher ? '교사용 · 전체 응시 기록' : '내가 완료한 시험과 오답';
+      const query = teacher ? db.collectionGroup('wordAttempts') : db.collection('students').doc(owner).collection('wordAttempts');
+      const snapshot = await query.get({source:'server'});
+      if (version !== generation) return;
+      const records = snapshot.docs.map(doc=>({...doc.data(), created_at:doc.data().created_at.toDate().toISOString(), id:doc.id}))
+        .sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id));
       const counts = new Map();
       rows = records.map(row => {
         const attempt = (counts.get(row.owner_id) || 0) + 1; counts.set(row.owner_id, attempt);
