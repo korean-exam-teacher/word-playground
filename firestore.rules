@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null && request.auth.token.email_verified == true; }
+    function teacher() { return signed() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid)); }
+    match /teachers/{uid} { allow get: if signed() && request.auth.uid == uid; }
+    match /{path=**}/wordAttempts/{id} { allow read: if teacher(); }
+    match /students/{uid}/wordAttempts/{id} {
+      allow read: if signed() && request.auth.uid == uid;
+      allow create: if signed() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['owner_id','student_name','student_number','class_label','created_at','picks','quiz_version'])
+        && request.resource.data.owner_id == uid && request.resource.data.created_at == request.time
+        && request.resource.data.quiz_version == 'original-v1'
+        && request.resource.data.student_name is string && request.resource.data.student_name.size() > 0
+        && request.resource.data.student_name.size() <= 40 && request.resource.data.student_number is string
+        && request.resource.data.student_number.size() <= 10 && request.resource.data.class_label is string
+        && request.resource.data.class_label.size() <= 20 && request.resource.data.picks is list
+        && request.resource.data.picks.size() == 15
+        && request.resource.data.picks.hasOnly(['got better','looked after','washing','stay','went shopping']);
+    }
+  }
+}
