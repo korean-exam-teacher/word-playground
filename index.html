@@ -126,6 +126,7 @@ table.rec td.n{text-align:right;font-family:'Fredoka',sans-serif}
 .pinrow input{font-family:'Jua',sans-serif;font-size:19px;border:3px solid var(--ink);border-radius:10px;padding:6px 10px;width:150px}
 .deco{width:58px;height:58px;flex:none}
 @media (max-width:620px){.choices{grid-template-columns:1fr}.big b{font-size:28px}header h1{font-size:30px}.speed{margin-left:0}}
+.examlink{display:flex;align-items:center;justify-content:space-between;width:100%;margin:14px 0;background:#203a50;color:white;border:0;border-radius:14px;padding:16px 22px;text-align:left;cursor:pointer;font:inherit}.examlink strong{font-size:24px}.examlink span{color:#fff0bd}.examform{display:grid;gap:12px}.examform label{display:grid;gap:4px}.examform input,.examform textarea{font:inherit;width:100%;box-sizing:border-box;padding:8px}.passage{white-space:pre-wrap;line-height:1.65}.examitem{margin:16px 0;padding:14px;border:1px solid #ccc;border-radius:8px}
 </style>
 </head>
 <body>
@@ -138,6 +139,7 @@ table.rec td.n{text-align:right;font-family:'Fredoka',sans-serif}
 
 <div id="warn" class="warn hidden">이 화면에서는 소리를 낼 수 없어요. 파일을 내려받아 <b>Chrome</b>이나 <b>Edge</b>로 열어 주세요. (버튼과 시험은 그대로 쓸 수 있어요.)</div>
 
+<button class="tab examlink" data-tab="exam"><strong>수능 영어 문항</strong><span>문항 모아 보기 →</span></button>
 <div class="toolbar">
  <div class="tabs">
   <button class="btn tab on" data-tab="learn">단어 카드</button>
@@ -201,6 +203,14 @@ table.rec td.n{text-align:right;font-family:'Fredoka',sans-serif}
 <button class="btn y" value="login">로그인</button><button class="btn" value="signup">회원가입</button></form>
 <p id="accountStatus" role="status"></p><button class="btn hidden" id="logout">로그아웃</button>
 </div></section>
+<section class="panel" id="tab-exam"><div class="paper">
+<h2>수능 영어 문항</h2><p id="examState" role="status"></p><div id="examItems"></div>
+<details id="author" class="hidden"><summary>교사용 · 문항 등록</summary><form class="examform" id="examForm">
+<label>출처와 문항 번호<input name="source" placeholder="예: 2026학년도 수능 영어 23번 또는 교사 제작" required maxlength="120"></label>
+<label>발문<input name="prompt" required maxlength="400"></label><label>지문<textarea name="passage" rows="7" required maxlength="12000"></textarea></label>
+<label>선택지 ①~⑤ (한 줄에 하나씩)<textarea name="choices" rows="5" required maxlength="5000"></textarea></label>
+<label>정답 번호<input type="number" name="answer" min="1" max="5" required></label>
+<label>해설<textarea name="explanation" required maxlength="5000"></textarea></label><button class="btn y">문항 게시</button><p role="status" id="authorStatus"></p></form></details></div></section>
 <section class="panel" id="tab-history"><div class="paper">
 <h2>학습 기록</h2><p id="scope"></p><div class="row"><button class="btn" id="refresh">새로고침</button><button class="btn hidden" id="dlExcel">결과 엑셀 내려받기</button></div>
 <p id="stats" role="status"></p><div id="records"></div></div></section></div>
@@ -458,6 +468,7 @@ var XLSXLite = (function () {
       stopAll();
       $all('.tab').forEach(function (x) { x.classList.toggle('on', x === b); });
       $all('.panel').forEach(function (p) { p.classList.toggle('on', p.id === 'tab-' + b.dataset.tab); });
+      if (b.dataset.tab === 'exam') loadExam();
       if (b.dataset.tab === 'history') refreshHistory();
     });
   });
@@ -768,6 +779,8 @@ var XLSXLite = (function () {
         $('#dlExcel').classList.add('hidden'); $('#scope').textContent = '';
       }
       user = next;
+      $('#author').classList.add('hidden');
+      if ($('#tab-exam').classList.contains('on')) loadExam();
       $('#auth').classList.toggle('hidden', !!user);
       $('#logout').classList.toggle('hidden', !user);
       status(user ? user.email + ' 계정으로 로그인했어요.' : '이메일로 로그인하거나 새 계정을 만들어 주세요.');
@@ -929,6 +942,37 @@ var XLSXLite = (function () {
     }
   });
 
+  let examEpoch = 0;
+  async function loadExam() {
+    const epoch = ++examEpoch;
+    $('#examState').textContent = '문항을 불러오는 중…';
+    try {
+      const result = await db.collection('examItems').orderBy('createdAt','desc').get();
+      if (epoch !== examEpoch) return;
+      $('#examItems').replaceChildren();
+      $('#examState').textContent = result.empty ? '아직 등록된 문항이 없습니다.' : result.size+'개 문항';
+      for (const doc of result.docs) {
+        const q=doc.data(), detail=document.createElement('details');
+        detail.className='examitem';
+        detail.innerHTML='<summary>'+esc(q.source)+'</summary><h3>'+esc(q.prompt)+'</h3><p class="passage">'+esc(q.passage)+'</p><ol>'+q.choices.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ol><details><summary>정답과 해설 보기</summary><p class="passage">정답 '+esc(q.answer)+'번 · '+esc(q.explanation)+'</p></details>';
+        $('#examItems').append(detail);
+      }
+      const uid=user?.uid;
+      const canEdit=uid && (await db.collection('teachers').doc(uid).get()).exists;
+      if(epoch===examEpoch && uid===user?.uid) $('#author').classList.toggle('hidden',!canEdit);
+    } catch {if(epoch===examEpoch) $('#examState').textContent='문항을 불러오지 못했습니다. 배너를 눌러 다시 시도해 주세요.';}
+  }
+  $('#examForm').onsubmit=async event=>{
+    event.preventDefault();
+    const form=event.currentTarget, q=Object.fromEntries(new FormData(form));
+    q.choices=q.choices.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    if(q.choices.length!==5){$('#authorStatus').textContent='선택지 5개를 한 줄씩 입력해 주세요.';return;}
+    q.answer=Number(q.answer); q.createdAt=firebase.firestore.FieldValue.serverTimestamp();
+    const button=form.querySelector('button');button.disabled=true;
+    try {await db.collection('examItems').add(q);form.reset();$('#authorStatus').textContent='문항을 게시했습니다.';await loadExam();}
+    catch {$('#authorStatus').textContent='게시하지 못했습니다. 교사 권한과 연결 상태를 확인해 주세요.';}
+    finally {button.disabled=false;}
+  };
   initializeAccount();
 })();
 </script>
