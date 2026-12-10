@@ -3,6 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signed() { return request.auth != null && request.auth.token.email_verified == true; }
     function teacher() { return signed() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid)); }
+    match /examItems/{id} { allow read: if true; allow create: if teacher(); }
     match /teachers/{uid} { allow get: if signed() && request.auth.uid == uid; }
     match /{path=**}/wordAttempts/{id} { allow read: if teacher(); }
     match /students/{uid}/wordAttempts/{id} {
